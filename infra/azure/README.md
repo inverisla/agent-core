@@ -622,7 +622,10 @@ shows nothing still charging.
    ```
 
    After 30 days the vault is gone for good and the name is free: skip this, and add the
-   secrets again as in steps 4 and 6. An Azure OpenAI account is kept after deletion
+   secrets again as in steps 4 and 6. If you deleted the Temporal namespace, create a new
+   one and an API key (step 2) either way: set the new key as `temporal-api-key` in the
+   vault, and update `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` in the GitHub `dev`
+   environment. An Azure OpenAI account is kept after deletion
    for a while too: `az cognitiveservices account list-deleted`, then
    `az cognitiveservices account recover` (or `purge`) if the deploy reports a clash.
 3. **Deploy.** Set `AZURE_DEPLOY_ENABLED` back to `true` and run "Deploy dev" with "Full
