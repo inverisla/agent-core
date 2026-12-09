@@ -518,7 +518,8 @@ burst of runs can slow dev jobs. Do this after step 7.
 - **Rotating a secret** (for example the Temporal API key): update it in Key Vault, then
   restart the apps (or deploy again); running copies keep the old value until they restart.
 - **Deleting the resource group**: Key Vault keeps a deleted vault for 30 days, so
-  recreating it under the same name needs `az keyvault purge` first.
+  recreating it under the same name needs `az keyvault recover` or `az keyvault purge`
+  first (see "Shutting down and bringing back").
 
 ## Changing region
 
@@ -565,7 +566,123 @@ Log Analytics workspace. The deploy identity and `rg-agent-core-deploy` stay whe
 4. **The dev URL changes.** Update any Entra or Google redirect URIs (step 6) and store their
    client secrets in the new vault again.
 
+## Shutting down and bringing back
+
+When the dev environment is not in use, delete it: everything in `rg-agent-core-dev` is
+rebuilt by the deploy, so the code is the backup. Pausing in place saves little. The
+Container Apps environment's load balancer (below, under Cost) is charged by the hour
+whether or not anything runs. A stopped Postgres server starts again by itself after 7
+days. And the next deploy puts the worker back to one replica.
+
+### Shutting down
+
+1. **Stop deploys.** Set the repository variable `AZURE_DEPLOY_ENABLED` to `false`, so a
+   merge to `main` does not try to deploy into a group that is gone. The "Test agent"
+   workflow (step 8) fails once the Azure OpenAI account is gone; disable it in Actions
+   too if that would be noise.
+2. **Keep any data you need.** Deleting the group deletes the database, documents,
+   reports and the audit log's write-once copy, and a deleted Postgres server can be
+   restored for only 5 days. Demo tenants need nothing. Real data needs an export first,
+   from inside the network (Postgres and Blob Storage are private): plan that before
+   deleting.
+3. **Free the audit copy.** If its retention policy is unlocked (the default), delete it,
+   or the group delete fails on blobs still under retention. The storage account refuses
+   the portal from outside its network, so use the CLI, which goes through Azure Resource
+   Manager:
+
+   ```bash
+   RG=rg-agent-core-dev
+   SA=$(az storage account list -g "$RG" --query "[?starts_with(name,'staudit')].name | [0]" -o tsv)
+   ETAG=$(az storage container immutability-policy show -g "$RG" --account-name "$SA" -c audit --query etag -o tsv)
+   az storage container immutability-policy delete -g "$RG" --account-name "$SA" -c audit --if-match "$ETAG"
+   ```
+
+   A *locked* policy (`AUDIT_POLICY_LOCKED=true`) cannot be removed. The group delete
+   below then fails part-way and leaves the `staudit…` account, which costs pennies; run
+   the delete again once its newest copy is older than `AUDIT_RETENTION_DAYS`, or leave
+   it there.
+4. **Stop Temporal Cloud** (billed separately). Its `job-sweep` and `audit-copy`
+   schedules keep starting runs that nothing serves. Deleting the namespace is the sure
+   way to stop any charge. Bringing back then needs a new namespace (step 2). Pausing the
+   two schedules (Temporal Cloud, Schedules) also works if you keep the namespace.
+5. **Delete the group:**
+
+   ```bash
+   az group delete -n rg-agent-core-dev --yes
+   ```
+
+Keep `rg-agent-core-deploy` and its deploy identity, the GitHub `dev` and `samples`
+environments' secrets and variables, and the Entra app registration: none costs anything,
+and keeping them saves most of the one-off setup. Note when the Entra client secret and
+the Temporal API key expire.
+
+Afterwards, check that nothing is left charging. The load balancer and its public IP are
+in Azure's own group (`ME_cae-agentcore-dev_rg-agent-core-dev_<region>`), which carries
+no project tags, so check by group, not by tag. This should print nothing:
+
+```bash
+az group list --query "[?name=='rg-agent-core-dev' || contains(name,'agentcore-dev')].name" -o tsv
+```
+
+### Bringing back
+
+1. **Recreate the group and the deploy identity's roles** with the script in "Changing
+   region", step 2, above, with the same `LOCATION` as before and **without** its
+   `az group delete` line (the group is already gone, unless a locked audit account kept
+   it: then skip this step).
+2. **Temporal.** If you deleted the namespace, create a new one, and an API key if the
+   old one has expired (setup step 2), and update `TEMPORAL_ADDRESS` and
+   `TEMPORAL_NAMESPACE` in the GitHub `dev` environment. If you paused the schedules,
+   unpause them; the worker creates any that are missing, but does not unpause them.
+3. **The audit copy settings.** If the `staudit…` account was deleted, unset
+   `AUDIT_POLICY_LOCKED` and `AUDIT_COPY_EPOCH` in the GitHub `dev` environment: with
+   `AUDIT_POLICY_LOCKED` still set, the new account gets no retention policy at all. Lock
+   it again later as `docs/operations.md` says. If a locked account survived, leave
+   `AUDIT_POLICY_LOCKED` set and raise `AUDIT_COPY_EPOCH` by one, so the new database's
+   events go under a new prefix.
+4. **Key Vault, within 30 days of deleting.** A deleted vault keeps its name for 30 days,
+   and the same group and region give the same name, so the deploy would clash with it.
+   Recover it: every secret comes back, and the generated database passwords match the
+   new server, which gets the same name.
+
+   ```bash
+   az keyvault list-deleted --query "[].name" -o tsv
+   az keyvault recover -n <name>
+   ```
+
+   Then give yourself access again (setup step 4's `az role assignment create`: your old
+   assignment went with the group), and if Temporal changed, set the new key as
+   `temporal-api-key`. After 30 days the vault is gone for good and the name is free:
+   skip this step, and add the secrets in step 5.
+5. **Deploy.** Set `AZURE_DEPLOY_ENABLED` back to `true` and run "Deploy dev".
+   - With a new vault, the first run creates it and stops at "Generated secrets". Give
+     yourself access and add `temporal-api-key`, and `entra-client-secret` and
+     `google-client-secret` if `ENTRA_CLIENT_ID` or `GOOGLE_CLIENT_ID` is set (the
+     infrastructure stage fails without them). Entra shows a client secret's value only
+     once, so make a new one if you did not keep it. Then run the deploy again.
+   - An Azure OpenAI account is kept for 48 hours after deletion. If the deploy reports a
+     clash, `az cognitiveservices account list-deleted -o table` shows it, and
+     `az cognitiveservices account purge -l <region> -g rg-agent-core-dev -n <name>`
+     frees the name.
+   - If it fails with `RoleAssignmentUpdateNotPermitted`, an old role assignment came
+     back with the vault: delete the ones on the vault and its secrets whose principal
+     shows as unknown (`az role assignment list --scope <vault id> --include-inherited false`)
+     and deploy again.
+6. **The dev URL changes.** A new Container Apps environment gets a new default domain.
+   Find the URL on the web app's Overview page, and update the Entra and Google redirect
+   URIs (setup step 6); a tenant's admin-consent link has it too. The sign-in email's
+   sender address changes as well, so the first emails may land in junk.
+7. **Test agent** (if you use it): run setup step 8's script again (its role was on the
+   deleted Azure OpenAI account) and enable the workflow. Give yourself the "Cognitive
+   Services OpenAI User" role again for `pnpm model:smoke` (setup step 7).
+8. **Set up tenants again** (setup step 5, or the operator console): the database starts
+   empty.
+
 ## Cost
 
-Roughly £50–70 a month, mostly Postgres (Burstable B1ms; more with a larger `POSTGRES_SKU`) and the always-on worker; the web
-app scales to zero when idle. Check with the Azure pricing calculator before relying on it.
+Roughly £40–50 a month, nearly all fixed: about a quarter each for Postgres (Burstable B1ms; more with a larger
+`POSTGRES_SKU`) and the load balancer Azure adds to a Container Apps environment in its own
+virtual network, then the always-on worker, Log Analytics and Application Insights, and
+the registry. The web app scales to zero when idle, and Azure OpenAI is charged per token
+only. (Measured over the second half of November 2026.) Check with the Azure pricing
+calculator before relying on it.
