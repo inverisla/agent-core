@@ -18,3 +18,8 @@ overrides:
   # Monitor depends on a fixed version. Only older versions are replaced, so a newer one
   # that a later Azure Monitor needs is left alone.
   "@opentelemetry/instrumentation-http@<0.222.0": "0.222.0"
+  # ESLint's cross-spawn was locked at 7.0.6: command and argument injection on Windows
+  # (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f), fixed by 7.1.1;
+  # 7.1.2 also fixes a batch-file regression in 7.1.1. Development only. Remove once
+  # ESLint requires 7.1.1 or later.
+  "cross-spawn@<7.1.2": "7.1.2"
