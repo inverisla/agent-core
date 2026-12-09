@@ -565,7 +565,80 @@ Log Analytics workspace. The deploy identity and `rg-agent-core-deploy` stay whe
 4. **The dev URL changes.** Update any Entra or Google redirect URIs (step 6) and store their
    client secrets in the new vault again.
 
+## Shutting down and bringing back
+
+When the dev environment is not in use, delete it: everything in `rg-agent-core-dev` is
+rebuilt by the deploy, so the code is the backup. Pausing in place saves little. The
+Container Apps environment's load balancer (below, under Cost) is charged by the hour
+whether or not anything runs. A stopped Postgres server starts again by itself after 7
+days. And the next deploy puts the worker back to one replica.
+
+### Shutting down
+
+1. **Stop deploys.** Set the repository variable `AZURE_DEPLOY_ENABLED` to `false`, so a
+   merge to `main` does not try to deploy into a group that is gone. The "Test agent"
+   workflow (step 8) fails once the Azure OpenAI account is gone; disable it in Actions
+   too if that would be noise.
+2. **Keep any data you need.** Deleting the group deletes the database, documents,
+   reports and the audit log's write-once copy, and a deleted Postgres server's backups
+   are kept only a few days. Demo tenants need nothing. Real data needs an export first,
+   from inside the network (Postgres and Blob Storage are private): plan that before
+   deleting.
+3. **Free the audit copy.** If its retention policy is unlocked (the default), delete it:
+   Azure portal → the `staudit…` storage account → Containers → the container → Access
+   policy → delete the time-based retention policy. Otherwise the group delete fails on
+   blobs still under retention. A *locked* policy cannot be removed: the account then
+   cannot be deleted until its newest copy is older than `AUDIT_RETENTION_DAYS`.
+4. **Pause Temporal Cloud** (billed separately). Its `job-sweep` and `audit-copy`
+   schedules start a run every 5 minutes whether or not a worker is there: pause or
+   delete them (Temporal Cloud, Schedules), or delete the namespace (then bringing back
+   needs a new namespace, API key and `TEMPORAL_*` secrets).
+5. **Delete the group:**
+
+   ```bash
+   az group delete -n rg-agent-core-dev --yes
+   ```
+
+Keep `rg-agent-core-deploy` and its deploy identity, the GitHub `dev` (and `samples`)
+environments' secrets and variables, and the Entra app registration: none costs anything,
+and keeping them saves most of the one-off setup. Note when the Entra client secret
+expires. A month later, check Cost analysis (filter by the tag `project=agent-core`)
+shows nothing still charging.
+
+### Bringing back
+
+1. **Recreate the group and the deploy identity's roles** with the script in "Changing
+   region", step 2, below, with the same `LOCATION` as before and **without** its
+   `az group delete` line (the group is already gone).
+2. **Recover Key Vault, within 30 days of deleting.** A deleted vault keeps its name for
+   30 days, and the same group and region give the same name, so the deploy would clash
+   with it. Recovering brings back every secret, including the Temporal API key and the
+   Entra and Google client secrets, and the generated database passwords still match the
+   new server, which gets the same name:
+
+   ```bash
+   az keyvault list-deleted --query "[].name" -o tsv
+   az keyvault recover -n <name>
+   ```
+
+   After 30 days the vault is gone for good and the name is free: skip this, and add the
+   secrets again as in steps 4 and 6. An Azure OpenAI account is kept after deletion
+   for a while too: `az cognitiveservices account list-deleted`, then
+   `az cognitiveservices account recover` (or `purge`) if the deploy reports a clash.
+3. **Deploy.** Set `AZURE_DEPLOY_ENABLED` back to `true` and run "Deploy dev" with "Full
+   deploy" ticked. Give yourself Key Vault access again if you need it (step 4's
+   `az role assignment create`): your old assignment went with the group.
+4. **Check the dev URL.** It usually comes back the same in the same region; if it
+   changed, update the Entra and Google redirect URIs (step 6).
+5. **Set up tenants again** (step 5, or the operator console): the database starts empty.
+   If you paused the Temporal schedules, unpause them; the worker creates any that are
+   missing when it starts.
+
 ## Cost
 
-Roughly £50–70 a month, mostly Postgres (Burstable B1ms; more with a larger `POSTGRES_SKU`) and the always-on worker; the web
-app scales to zero when idle. Check with the Azure pricing calculator before relying on it.
+Roughly £40–50 a month, nearly all fixed: about a quarter each for Postgres (Burstable B1ms; more with a larger
+`POSTGRES_SKU`) and the load balancer Azure adds to a Container Apps environment in its own
+virtual network, then the always-on worker, Log Analytics and Application Insights, and
+the registry. The web app scales to zero when idle, and Azure OpenAI is charged per token
+only. (Measured over the second half of November 2026.) Check with the Azure pricing
+calculator before relying on it.
