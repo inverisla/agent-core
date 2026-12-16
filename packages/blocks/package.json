@@ -15,7 +15,7 @@
   "dependencies": {
     "@agent-core/core": "workspace:*",
     "ajv": "8.20.0",
-    "docxtemplater": "3.71.1",
+    "docxtemplater": "3.71.3",
     "pizzip": "3.3.0",
     "unpdf": "2.2.3"
   }
