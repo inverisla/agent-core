@@ -75,7 +75,7 @@ jobs:
           fetch-depth: 0 # to compare with the last full deploy
 
       - name: Sign in to Azure (OpenID Connect, no stored secret)
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
@@ -187,7 +187,7 @@ jobs:
       - name: Sign in to Azure again (for the registry)
         # The federated token from GitHub lasts 5 minutes; a new Azure token for another
         # service (the container registry) needs a fresh one, and the steps before can take longer.
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
@@ -301,7 +301,7 @@ jobs:
       - name: Sign in to Azure again (for the last steps)
         # The federated token from GitHub lasts 5 minutes; a new Azure token for another
         # service (or Resource Manager's own token, which lasts about an hour) needs a fresh one, and the steps before can take longer.
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
